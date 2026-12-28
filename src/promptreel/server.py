@@ -12,16 +12,18 @@ from urllib.parse import parse_qs, urlparse
 
 from .http import ProviderError
 from .providers import Provider
+from .render_js import RENDER_JS
 from .store import Store
 from .styles import CAMERAS, STYLES, build_prompt, check_prompt
 from .ui import PAGE
-from .worker import Worker
+from .worker import EXT, Worker, sniff_mime
 
 MAX_BODY = 20 * 1024 * 1024  # room for one start image as a data URI
 MAX_IMAGE = 15 * 1024 * 1024
 IMAGE_URI = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$")
 FILE_NAME = re.compile(r"^[a-f0-9]{12}\.(mp4|gif|webm|mov|bin)$")
 MAX_BATCH = 4
+MAX_UPLOAD = 400 * 1024 * 1024
 
 
 class AppError(Exception):
@@ -170,10 +172,13 @@ class App:
             "extra": extra,
         }
         count = max(1, min(MAX_BATCH, int(body.get("count") or 1)))
+        if p.client_side and seed is None:
+            seed = secrets.randbelow(1_000_000)
+            params["seed"] = seed
         ids = []
         for i in range(count):
             run = dict(params)
-            if seed is not None and count > 1:
+            if seed is not None and (count > 1 or p.client_side):
                 run["seed"] = seed + i
             ids.append(self.store.create_job(p.id, model_id or model.id, user_prompt, prompt, style, camera, run))
         self.worker.wake()
@@ -200,6 +205,44 @@ class App:
         self.worker.wake()
         return {"ok": True}
 
+    def claim(self, body: dict) -> dict:
+        """The page starts rendering an offline job. Returns the job's settings."""
+        job = self.store.job(str(body.get("id", "")))
+        if not job or not self.providers[job["provider"]].client_side or job["status"] == "succeeded":
+            raise AppError("Nothing to render for that job.", 404)
+        self.store.update_job(job["id"], status="running", progress=0.01, error="")
+        return {
+            "ok": True,
+            "prompt": job["user_prompt"],
+            "style": job["style"],
+            "camera": job["camera"],
+            "params": {k: v for k, v in job["params"].items() if k != "image"},
+        }
+
+    def progress(self, body: dict) -> dict:
+        job = self.store.job(str(body.get("id", "")))
+        if job and job["status"] == "running":
+            self.store.update_job(job["id"], progress=max(0.0, min(0.99, float(body.get("progress") or 0))))
+        return {"ok": True}
+
+    def render_failed(self, body: dict) -> dict:
+        job = self.store.job(str(body.get("id", "")))
+        if job and self.providers[job["provider"]].client_side:
+            self.store.update_job(job["id"], status="failed", error=str(body.get("error", "Rendering failed."))[:500])
+        return {"ok": True}
+
+    def upload(self, job_id: str, data: bytes) -> dict:
+        job = self.store.job(job_id)
+        if not job or not self.providers[job["provider"]].client_side:
+            raise AppError("Unknown job.", 404)
+        mime = sniff_mime(data)
+        if mime not in ("video/mp4", "video/webm"):
+            raise AppError("The upload isn't an MP4 or WebM video.")
+        name = f"{job['id']}{EXT[mime]}"
+        (self.library / name).write_bytes(data)
+        self.store.update_job(job["id"], status="succeeded", progress=1.0, file=name, mime=mime, bytes=len(data))
+        return {"ok": True}
+
     def shutdown(self, body: dict) -> dict:
         if self.shutdown_hook:
             threading.Timer(0.3, self.shutdown_hook).start()
@@ -213,6 +256,9 @@ class App:
         "/api/jobs/delete": "delete_job",
         "/api/jobs/favorite": "favorite",
         "/api/jobs/retry": "retry",
+        "/api/jobs/claim": "claim",
+        "/api/jobs/progress": "progress",
+        "/api/jobs/render_failed": "render_failed",
         "/api/shutdown": "shutdown",
     }
 
@@ -253,7 +299,7 @@ def make_handler(app: App, port: int):
                     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
                     "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'"
                 )
-                page = PAGE.replace("__TOKEN__", app.token).encode()
+                page = PAGE.replace("__RENDER__", RENDER_JS).replace("__TOKEN__", app.token).encode()
                 return self._send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": csp})
             if url.path == "/api/state":
                 if self.headers.get("x-token") != app.token:
@@ -298,7 +344,17 @@ def make_handler(app: App, port: int):
         def do_POST(self):  # noqa: N802
             if not self._host_ok() or self.headers.get("x-token") != app.token:
                 return self._json(403, {"error": "Reload the page."})
-            method = App.ACTIONS.get(urlparse(self.path).path)
+            url = urlparse(self.path)
+            if url.path == "/api/jobs/upload":
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= MAX_UPLOAD:
+                    return self._json(413, {"error": "That video is too large."})
+                try:
+                    data = self.rfile.read(length)
+                    return self._json(200, app.upload(parse_qs(url.query).get("id", [""])[0], data))
+                except AppError as exc:
+                    return self._json(exc.status, {"error": str(exc)})
+            method = App.ACTIONS.get(url.path)
             if not method:
                 return self._json(404, {"error": "Not found"})
             length = int(self.headers.get("Content-Length") or 0)

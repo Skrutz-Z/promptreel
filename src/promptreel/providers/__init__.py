@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from ..http import Http
 from .base import GenRequest, ModelInfo, PollResult, Provider
-from .demo import DemoProvider
 from .fal import FalProvider
 from .google import GoogleProvider
+from .local import LocalProvider
 from .luma import LumaProvider
 from .replicate import ReplicateProvider
 from .runway import RunwayProvider
 
-PROVIDER_CLASSES = [GoogleProvider, RunwayProvider, LumaProvider, ReplicateProvider, FalProvider, DemoProvider]
+PROVIDER_CLASSES = [GoogleProvider, RunwayProvider, LumaProvider, ReplicateProvider, FalProvider, LocalProvider]
 
 
 def build_registry(http: Http | None = None) -> dict[str, Provider]:

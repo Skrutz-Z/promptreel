@@ -4,7 +4,6 @@ import pytest
 
 from promptreel.http import ProviderError
 from promptreel.providers import GenRequest, build_registry
-from promptreel.providers.demo import render_gif
 from promptreel.providers.fal import FalProvider
 from promptreel.providers.google import GoogleProvider
 from promptreel.providers.luma import LumaProvider
@@ -174,14 +173,8 @@ def test_fal_queue_flow(fake):
 
 def test_registry_lists_all_providers():
     reg = build_registry()
-    assert set(reg) == {"google", "runway", "luma", "replicate", "fal", "demo"}
+    assert set(reg) == {"google", "runway", "luma", "replicate", "fal", "local"}
+    assert reg["local"].client_side and not reg["local"].needs_key
     for p in reg.values():
         info = p.describe()
         assert info["models"], p.id
-
-
-def test_demo_gif_is_valid():
-    gif = render_gif("lanterns on a river", "9:16", 2)
-    assert gif[:6] == b"GIF89a" and gif.endswith(b"\x3b")
-    assert int.from_bytes(gif[6:8], "little") == 108 and int.from_bytes(gif[8:10], "little") == 192
-    assert render_gif("a", "1:1", 2) != render_gif("b", "1:1", 2)

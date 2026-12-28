@@ -77,6 +77,9 @@ details .row{margin-top:12px}
 .working{display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--mute);font-size:13.5px;padding:20px;text-align:center}
 .bar{width:70%;height:4px;background:var(--line);border-radius:4px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--run);border-radius:4px;transition:width .6s}
+.live{position:absolute;inset:0}
+.live canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.livelabel{position:absolute;left:10px;bottom:14px;z-index:2;font-size:12px;background:rgba(10,9,14,.7);padding:3px 8px;border-radius:6px;color:var(--ink)}
 .failed{color:var(--bad);font-size:13.5px;padding:18px;text-align:center}
 .meta{padding:12px 14px 6px;display:flex;flex-direction:column;gap:4px}
 .meta p{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
@@ -186,9 +189,10 @@ details .row{margin-top:12px}
   <div id="keyList"></div>
 </section>
 
+<script>__RENDER__</script>
 <script>
 const TOKEN = "__TOKEN__";
-const S = {state:null, style:"cinematic", filter:"all", image:"", lastJson:""};
+const S = {state:null, style:"cinematic", filter:"all", image:"", lastJson:"", rendering:null, live:null, stale:null};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -229,7 +233,7 @@ function renderComposer(first){
     fill($("camera"), st.cameras.map(c => [c.id, c.label]));
     const ready = st.providers.filter(p => p.key.set);
     fill($("provider"), st.providers.map(p => [p.id, p.name + (p.key.set ? "" : "  (needs key)")]));
-    $("provider").value = (ready.find(p => p.id !== "demo") || ready[0] || st.providers[0]).id;
+    $("provider").value = (ready.find(p => !p.client_side) || ready[0] || st.providers[0]).id;
     onProvider();
   } else {
     fill($("provider"), st.providers.map(p => [p.id, p.name + (p.key.set ? "" : "  (needs key)")]), true);
@@ -327,7 +331,7 @@ function renderGrid(){
   $("queueHint").textContent = active ? `${active} rendering` : "";
   if (!jobs.length){
     $("grid").innerHTML = S.filter === "all"
-      ? `<div class="empty"><strong>Nothing here yet</strong>Write a shot on the left and press Generate video. No key yet? Pick “Offline demo” to try the studio for free.</div>`
+      ? `<div class="empty"><strong>Nothing here yet</strong>Write a shot on the left and press Generate video. No key yet? Pick “Offline motion” to render an animated scene right here for free.</div>`
       : `<div class="empty">No videos match this filter.</div>`;
     return;
   }
@@ -339,13 +343,14 @@ function renderGrid(){
     let frame;
     if (j.status === "succeeded"){
       frame = j.mime === "image/gif" ? `<img src="${src}" alt="${esc(j.user_prompt)}">`
-        : `<video src="${src}" controls loop playsinline preload="metadata"></video>`;
+        : `<video src="${src}" controls loop muted playsinline preload="metadata"></video>`;
     } else if (j.status === "failed"){
       frame = `<div class="failed">${esc(j.error || "Failed")}</div>`;
     } else {
       const pct = Math.round((j.progress || 0) * 100);
-      const label = j.status === "queued" ? "Waiting to send" : j.status === "submitting" ? "Sending" : "Rendering";
-      frame = `<div class="working">${label}<div class="bar"><i style="width:${Math.max(4,pct)}%"></i></div><span class="hint">Most providers take one to five minutes.</span></div>`;
+      const local = S.state.providers.find(p => p.id === j.provider)?.client_side;
+      const label = j.status === "queued" ? (local ? "Waiting to render" : "Waiting to send") : j.status === "submitting" ? "Sending" : "Rendering";
+      frame = `<div class="working">${label}<div class="bar"><i style="width:${Math.max(4,pct)}%"></i></div><span class="hint">${local ? "Renders in real time in this page. Keep it open." : "Most providers take one to five minutes."}</span></div>`;
     }
     const acts = [];
     if (j.status === "succeeded") acts.push(`<a class="btn" href="${src}&download=1">Download</a>`);
@@ -353,11 +358,49 @@ function renderGrid(){
     acts.push(`<button class="btn" data-act="remix" data-id="${j.id}">Remix</button>`);
     acts.push(`<button class="btn star" data-act="fav" data-id="${j.id}" aria-pressed="${!!j.favorite}" aria-label="Star">${j.favorite ? "Starred" : "Star"}</button>`);
     acts.push(`<button class="btn" data-act="del" data-id="${j.id}">Delete</button>`);
-    return `<article class="card"><div class="frame">${frame}</div>
+    return `<article class="card" data-job="${j.id}"><div class="frame">${frame}</div>
       <div class="meta"><p>${esc(j.user_prompt)}</p>
       <span class="sub">${esc(PROVIDER_NAME(j.provider))}, ${esc(j.model)}. ${esc((j.params||{}).duration)}s ${esc((j.params||{}).aspect)}. <span data-ago="${j.created}">${ago(j.created)}</span></span></div>
       <div class="acts">${acts.join("")}</div></article>`;
   }).join("");
+  attachLive();
+}
+
+function attachLive(){
+  if (!S.rendering || !S.live) return;
+  const fr = document.querySelector(`[data-job="${S.rendering}"] .frame`);
+  if (fr && S.live.parentNode !== fr){ fr.innerHTML = ""; fr.appendChild(S.live); }
+}
+
+// Offline motion: render queued jobs in this page, one at a time, and upload the video.
+async function renderNext(){
+  if (S.rendering || !S.state) return;
+  const local = new Set(S.state.providers.filter(p => p.client_side).map(p => p.id));
+  if (S.stale === null) S.stale = new Set(S.state.jobs.filter(j => local.has(j.provider) && j.status === "running").map(j => j.id));
+  const job = [...S.state.jobs].reverse().find(j => local.has(j.provider) && (j.status === "queued" || (j.status === "running" && S.stale.has(j.id))));
+  if (!job) return;
+  S.stale.delete(job.id);
+  S.rendering = job.id;
+  const wrap = document.createElement("div"); wrap.className = "live";
+  const cv = document.createElement("canvas"); const label = document.createElement("span"); label.className = "livelabel";
+  label.textContent = "Rendering on this computer"; wrap.append(cv, label); S.live = wrap;
+  try {
+    const spec = await api("/api/jobs/claim", {id: job.id});
+    S.lastJson = ""; await refresh();
+    let last = 0;
+    const blob = await Motion.render(spec, cv, p => {
+      label.textContent = `Rendering on this computer, ${Math.round(p * 100)}%`;
+      if (p - last > .2){ last = p; api("/api/jobs/progress", {id: job.id, progress: p}).catch(() => {}); }
+    });
+    label.textContent = "Saving…";
+    const r = await fetch("/api/jobs/upload?id=" + job.id, {method: "POST", headers: {"x-token": TOKEN}, body: blob});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Upload failed.");
+  } catch (e) {
+    await api("/api/jobs/render_failed", {id: job.id, error: e.message}).catch(() => {});
+  } finally {
+    S.rendering = null; S.live = null; S.lastJson = "";
+    await refresh().catch(() => {});
+  }
 }
 
 function renderKeys(){
@@ -418,6 +461,7 @@ async function refresh(keys){
   if (first) renderComposer(true); else renderComposer(false);
   if (keys) { renderKeys(); onModel(); }
   renderGrid();
+  renderNext();
   clearTimeout(timer);
   const busy = S.state.jobs.some(j => ["queued","submitting","running"].includes(j.status));
   timer = setTimeout(() => refresh().catch(()=>{}), busy ? 2500 : 10000);

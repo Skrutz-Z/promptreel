@@ -9,7 +9,7 @@ A local studio for making AI videos from a text prompt. You bring your own API k
 - **Image to video.** Models that take a start frame (Runway Gen-4 Turbo and Gen-4.5, many Replicate and fal models) show a drop zone for one.
 - **Takes and remix.** Generate up to four takes at once (seeds step automatically), star the keepers, and remix any clip to load its prompt and settings back into the composer.
 - **Your keys stay local.** Keys are saved in a SQLite file on your machine, shown masked, and sent only to the provider you pick. Environment variables and a `.env` file work too.
-- **Free offline demo.** The "Offline demo" provider renders a short procedural GIF without any key, so you can try the whole flow first. It is not an AI model.
+- **Free offline motion.** With no key at all, "Offline motion" renders an HD animated scene in your browser and records it as an MP4 (or WebM): 720p or 1080p, 30 fps, up to 10 seconds. The scene is built from words in the prompt (time of day, mountains, water, city, forest, desert, rain, snow, fog, lanterns, aurora, birds, or a product on a turntable) and follows the camera move and style. It's coded motion graphics, not a photoreal AI model.
 - **No dependencies.** Python 3.10+ standard library only.
 
 ## Quick start
@@ -40,7 +40,7 @@ promptreel generate "a paper boat sailing down a rain gutter, macro lens" --prov
 | Luma | Luma Dream Machine API | `ray-2`, `ray-flash-2` | 5 or 9 seconds, up to 1080p. |
 | Replicate | replicate.com account | `minimax/video-01` or any `owner/name` | Extra model inputs go in **More options → Advanced JSON**. |
 | fal.ai | fal dashboard | Luma Ray 2, Kandinsky 5, or any fal model ID | Same Advanced JSON box for model-specific inputs. |
-| Offline demo | none | procedural preview | Animated GIF, generated locally. |
+| Offline motion | none | motion scene | Rendered in your browser, 4 to 10 seconds, 720p or 1080p. Keep the page open while it records. |
 
 Each adapter was written from the provider's API reference (December 2026) and is covered by tests against recorded request and response shapes. They have not been run against live accounts from this repository's CI, so if a provider changes its API, the error it returns is shown on the clip card.
 
@@ -59,6 +59,7 @@ browser  ──►  local server (127.0.0.1, per-run token)
 ```
 
 - `providers/` holds one small adapter per provider behind a common `submit` / `poll` interface.
+- `render_js.py` is the in-browser scene renderer for Offline motion. It draws each frame on a canvas, records it in real time with `MediaRecorder` and uploads the finished file to the local server. Blurs and soft light use cached sprites and low-resolution passes, so it holds 30 fps without a GPU.
 - `worker.py` advances every job. A brief network failure while polling is retried for about a minute before the job fails; jobs time out after 30 minutes.
 - `server.py` binds to localhost only, checks the Host header and a per-run token on every API call, and serves videos with byte-range support so the player can seek.
 - Jobs still rendering when you stop the server resume the next time you start it.

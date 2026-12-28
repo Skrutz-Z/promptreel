@@ -34,3 +34,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/promptreel/ui.py" = ["E501"]
+"src/promptreel/render_js.py" = ["E501"]

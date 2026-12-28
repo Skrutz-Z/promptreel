@@ -46,28 +46,38 @@ def test_state_never_exposes_keys(setup):
     assert "secret-runway-key" not in json.dumps(app.state())
 
 
-def test_demo_job_end_to_end(setup):
+def test_local_job_claim_and_upload(setup):
     store, _, worker, app, tmp = setup
+    from promptreel.server import AppError
+
     r = app.generate(
         {
-            "provider": "demo",
-            "model": "procedural",
+            "provider": "local",
+            "model": "motion",
             "prompt": "paper boats",
-            "duration": 2,
-            "aspect": "1:1",
+            "duration": 4,
+            "aspect": "9:16",
+            "resolution": "1080p",
             "style": "watercolor",
             "count": 2,
-            "seed": 5,
         }
     )
     assert len(r["ids"]) == 2 and "watercolor" in r["prompt"]
-    worker.tick()
-    jobs = store.jobs()
-    assert all(j["status"] == "succeeded" and j["mime"] == "image/gif" for j in jobs)
-    assert sorted(j["params"]["seed"] for j in jobs) == [5, 6]
-    assert (tmp / "lib" / jobs[0]["file"]).exists()
-    app.delete_job({"id": jobs[0]["id"]})
-    assert not (tmp / "lib" / jobs[0]["file"]).exists()
+    seeds = {store.job(i)["params"]["seed"] for i in r["ids"]}
+    assert len(seeds) == 2  # each take renders differently
+    worker.tick()  # the worker leaves browser-rendered jobs alone
+    assert {j["status"] for j in store.jobs()} == {"queued"}
+    spec = app.claim({"id": r["ids"][0]})
+    assert spec["prompt"] == "paper boats" and spec["params"]["aspect"] == "9:16"
+    with pytest.raises(AppError, match="MP4 or WebM"):
+        app.upload(r["ids"][0], b"not a video")
+    webm = b"\x1a\x45\xdf\xa3" + b"\x00" * 64
+    app.upload(r["ids"][0], webm)
+    job = store.job(r["ids"][0])
+    assert job["status"] == "succeeded" and job["mime"] == "video/webm"
+    assert (tmp / "lib" / job["file"]).read_bytes() == webm
+    app.delete_job({"id": job["id"]})
+    assert not (tmp / "lib" / job["file"]).exists()
 
 
 def test_generate_validation(setup):
@@ -77,14 +87,14 @@ def test_generate_validation(setup):
     with pytest.raises(AppError, match="Runway API secret"):
         app.generate({"provider": "runway", "model": "gen4.5", "prompt": "x"})
     with pytest.raises(AppError, match="supports"):
-        app.generate({"provider": "demo", "model": "procedural", "prompt": "x", "duration": 9})
+        app.generate({"provider": "local", "model": "motion", "prompt": "x", "duration": 9})
     with pytest.raises(AppError, match="doesn't take a start image"):
         app.generate(
             {
-                "provider": "demo",
-                "model": "procedural",
+                "provider": "local",
+                "model": "motion",
                 "prompt": "x",
-                "duration": 2,
+                "duration": 4,
                 "image": "data:image/png;base64,AAAA",
             }
         )
@@ -158,18 +168,24 @@ def test_http_server_auth_and_media_ranges(setup):
         status, page, headers = req("/")
         assert status == 200 and b'const TOKEN = "tok"' in page and "Content-Security-Policy" in headers
         assert req("/api/state", token="wrong")[0] == 403
-        assert req("/api/generate", {"provider": "demo"}, token="wrong")[0] == 403
-        status, body, _ = req("/api/generate", {"provider": "demo", "model": "procedural", "prompt": "", "duration": 2})
+        assert b"const Motion" in page
+        assert req("/api/generate", {"provider": "local"}, token="wrong")[0] == 403
+        status, body, _ = req("/api/generate", {"provider": "local", "model": "motion", "prompt": "", "duration": 4})
         assert status == 400 and b"Write a prompt" in body
-        status, body, _ = req(
-            "/api/generate", {"provider": "demo", "model": "procedural", "prompt": "kites", "duration": 2}
-        )
+        status, body, _ = req("/api/generate", {"provider": "local", "model": "motion", "prompt": "fox", "duration": 4})
         assert status == 200
-        worker.tick()
+        job_id = json.loads(body)["ids"][0]
+        up = urllib.request.Request(
+            f"{base}/api/jobs/upload?id={job_id}",
+            data=b"\x1a\x45\xdf\xa3" + b"0" * 20,
+            headers={"x-token": "tok"},
+            method="POST",
+        )
+        assert urllib.request.urlopen(up).status == 200
         job = store.jobs()[0]
         assert req(f"/media/{job['file']}?t=nope")[0] == 403
         status, part, h = req(f"/media/{job['file']}?t=tok", headers={"Range": "bytes=0-9"})
-        assert status == 206 and part == b"GIF89a" + part[6:] and len(part) == 10
+        assert status == 206 and part[:4] == b"\x1a\x45\xdf\xa3" and len(part) == 10
         assert req("/media/../db.sqlite?t=tok")[0] == 404
     finally:
         httpd.shutdown()

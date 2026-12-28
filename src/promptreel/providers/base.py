@@ -56,6 +56,7 @@ class Provider:
     docs_url = ""
     verified_note = ""
     needs_key = True
+    client_side = False  # True when the studio page renders the video itself
 
     def __init__(self, http: Http | None = None) -> None:
         self.http = http or Http()
@@ -110,5 +111,6 @@ class Provider:
             "docs_url": self.docs_url,
             "verified_note": self.verified_note,
             "needs_key": self.needs_key,
+            "client_side": self.client_side,
             "models": [m.to_dict() for m in self.models()],
         }

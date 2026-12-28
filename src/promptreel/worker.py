@@ -60,6 +60,9 @@ class Worker:
 
     def tick(self) -> None:
         for job in self.store.active_jobs():
+            provider = self.providers.get(job["provider"])
+            if provider is not None and provider.client_side:
+                continue  # the studio page renders these and uploads the file
             try:
                 self._advance(job)
             except Exception as exc:  # noqa: BLE001 - one job never stops the others

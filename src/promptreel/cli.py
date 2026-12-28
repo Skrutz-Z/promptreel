@@ -93,6 +93,9 @@ def cmd_generate(args) -> int:
         print(refusal, file=sys.stderr)
         return 2
     p = providers[args.provider]
+    if p.client_side:
+        print("Offline motion videos render in the studio page. Run `promptreel serve` instead.", file=sys.stderr)
+        return 2
     model = args.model or p.models()[0].id
     prompt = build_prompt(args.prompt, args.style, args.camera)
     job_id = store.create_job(
@@ -130,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_serve)
     g = sub.add_parser("generate", help="Generate one video from the command line")
     g.add_argument("prompt")
-    g.add_argument("--provider", default="demo")
+    g.add_argument("--provider", default="google", help="google, runway, luma, replicate or fal")
     g.add_argument("--model", default="")
     g.add_argument("--style", default="none")
     g.add_argument("--camera", default="auto")
@@ -140,6 +143,4 @@ def main(argv: list[str] | None = None) -> int:
     g.set_defaults(func=cmd_generate)
     args = parser.parse_args(argv)
     load_dotenv()
-    if args.cmd == "generate" and args.provider == "demo" and args.duration > 3:
-        args.duration = 2
     return args.func(args)
